@@ -44,9 +44,8 @@ public class JwtService {
     }
 
     public boolean isTokenValid(final String token) {
-        final String username = extractUsername(token);
-
-        return !isTokenExpired(token);
+        final Claims claims = extractClaims(token);
+        return "ACCESS_TOKEN".equals(claims.get(TOKEN_TYPE)) && !isTokenExpired(token);
     }
 
     private boolean isTokenExpired(String token) {
@@ -72,14 +71,14 @@ public class JwtService {
         }
     }
 
-    public String refreshAccessToken(String refreshToken) throws Exception {
+    public String refreshAccessToken(String refreshToken) {
         final Claims claims = extractClaims(refreshToken);
         if (!"REFRESH_TOKEN".equals(claims.get(TOKEN_TYPE))) {
-            throw new RuntimeException("Invalid refresh token");
+            throw new JwtException("Invalid refresh token");
         }
 
         if (isTokenExpired(refreshToken)) {
-            throw new RuntimeException("Refresh Token is expired");
+            throw new JwtException("Refresh token is expired");
         }
 
         final String username = claims.getSubject();

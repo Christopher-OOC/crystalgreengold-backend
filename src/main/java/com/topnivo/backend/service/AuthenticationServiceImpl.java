@@ -54,7 +54,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     @Override
     public AuthenticationResponse refreshToken(RefreshRequest request) {
-        final String newAccessToken = this.jwtService.generateAccessToken(request.getRefreshToken());
+        final String newAccessToken = this.jwtService.refreshAccessToken(request.getRefreshToken());
         final String tokenType = "Bearer";
 
         return AuthenticationResponse

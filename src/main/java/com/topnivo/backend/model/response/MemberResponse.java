@@ -52,6 +52,7 @@ public class MemberResponse {
     private double awaitingWallet;
     private double dailyBinaryEarning;
     private double cashback;
+    private double tokens;
     private LocalDateTime lastActive;
     private Date lastEarned;
     private Rank rank;

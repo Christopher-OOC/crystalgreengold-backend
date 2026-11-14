@@ -6,6 +6,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 
 import java.util.List;
 
@@ -16,6 +18,10 @@ public interface MemberRepository extends JpaRepository<Member, Integer> {
     Member findByUsernameIgnoreCase(String username);
 
     Member findByMemberId(String memberId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Member m where m.memberId = :memberId")
+    Member findByMemberIdForUpdate(@Param("memberId") String memberId);
 
     List<Member> findByCurrentPackageNotNull();
 

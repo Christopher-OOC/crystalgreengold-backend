@@ -18,6 +18,8 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static com.topnivo.backend.service.FlutterwavePaymentService.ADMIN_FEE;
+
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -51,6 +53,7 @@ public class TransferReconciliationJob {
                 transferRecordRepository.save(transferRecord);
 
                 createTransactionIfPurchaseTransferNotSuccessful(transferRecord, TransactionStatus.COMPLETED);
+                createTransactionForAdminFee(transferRecord);
             } else if (TransferStatus.FAILED.equals(status)) {
                 transferRecord.setStatus(TransferStatus.FAILED);
                 transferRecord.getMember().setAvailableBalance(transferRecord.getMember().getAvailableBalance() + transferRecord.getAmount());
@@ -87,6 +90,24 @@ public class TransferReconciliationJob {
         transaction.setAmount(transferRecord.getAmount());
         transaction.setMemberId(transferRecord.getMember().getMemberId());
         transaction.setStatus(status);
+        transaction.setTransactionDate(LocalDateTime.now());
+        transaction.setReferenceId(transferRecord.getReference());
+
+        transactionRepository.save(transaction);
+    }
+
+    @Async
+    private void createTransactionForAdminFee(TransferRecord transferRecord) {
+        Transaction transaction = new Transaction();
+
+        if (transferRecord.getAmount() > ADMIN_FEE) {
+            transaction.setAmount(ADMIN_FEE);
+        }
+
+        transaction.setMemberId(transferRecord.getMember().getMemberId());
+        transaction.setMessage(String.format("An admin fee of %f was deducted from your withdraw", ADMIN_FEE));
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setType(TransactionType.WITHDRAWAL);
         transaction.setTransactionDate(LocalDateTime.now());
         transaction.setReferenceId(transferRecord.getReference());
 

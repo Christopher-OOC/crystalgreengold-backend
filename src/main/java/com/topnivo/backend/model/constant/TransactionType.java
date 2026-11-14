@@ -9,5 +9,6 @@ public enum TransactionType {
     WITHDRAWAL,
     INTERNAL_TRANSFER,
     INCOMING_PURCHASE,
+    CONVERT_TO_TOKENS,
 
 }

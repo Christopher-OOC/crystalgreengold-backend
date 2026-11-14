@@ -53,16 +53,13 @@ public class FlutterwavePaymentController {
             @PathVariable("memberId") String memberId,
             @RequestBody PaymentOrderRequest paymentRequest
     ) throws MessagingException {
-        String paymentReference = paymentRequest.getPaymentReference();
-        double amountPaid = flutterwavePaymentService.checkPaymentValidity(paymentReference);
         OrderRequest orderRequest = OrderRequest.builder()
                 .memberType(paymentRequest.getMemberType())
                 .address(paymentRequest.getAddress())
                 .phoneNumber(paymentRequest.getPhoneNumber())
                 .build();
 
-        Order order = orderService.makePaidOrder(memberId, orderRequest, paymentReference, amountPaid);
-        memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+        Order order = orderService.makeOrder(memberId, orderRequest);
         OrderResponse orderResponse = modelMapper.map(order, OrderResponse.class);
         ApiResponse<OrderResponse> response = new ApiResponse<>(
                 ResponseStatus.CREATED.name(),

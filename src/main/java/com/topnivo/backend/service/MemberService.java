@@ -30,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -49,7 +51,7 @@ public class MemberService {
     private final MemberMapper memberMapper;
     private final BCryptPasswordEncoder passwordEncoder;
     private final RoleRepository roleRepository;
-    private final FlutterwavePaymentService paymentService;
+    private final TokenBalanceService tokenBalanceService;
     private final TransactionRepository transactionRepository;
     private final PromotionRepository promotionRepository;
     private final EarnedPromotionRepository earnedPromotionRepository;
@@ -375,13 +377,10 @@ public class MemberService {
             storeId = null;
         }
 
-        Member member = findMemberByMemberId(memberId);
+        Member member = memberRepository.findByMemberIdForUpdate(memberId);
         Member store = memberRepository.findByMemberId(storeId);
         Package newPackage = packageService.findPackageById(packageId);
 
-
-        double amount = paymentService.checkPaymentValidity(txnReference);
-        paymentService.sendMoneyToStoreOwner(store, amount);
 
         List<Order> activateOrders = orderRepository.findByMemberAndOrderType(member, OrderType.ACTIVATE_PACKAGE);
 //        if (!activateOrders.isEmpty()) {
@@ -394,6 +393,12 @@ public class MemberService {
 
         validateSponsorAndPlacer(member);
         validatePackage(newPackage);
+
+        double packagePrice = roundToTwoDecimalPlaces(newPackage.getPrice());
+        double amountToPay = member.getCurrentPackage() == null
+                ? packagePrice
+                : packagePrice - roundToTwoDecimalPlaces(member.getCurrentPackage().getPrice());
+        tokenBalanceService.deduct(member.getMemberId(), amountToPay);
 
         UserRoleType roleType = determineUserRoleType();
 
@@ -661,17 +666,12 @@ public class MemberService {
     public Order buyPackageById(String memberId, int packageId, String storeId, int quantity, String txnReference) throws MessagingException {
         Order order = null;
 
-        paymentService.checkPaymentValidity(txnReference);
-
         if (Objects.equals(storeId, "null") || storeId == null) {
             storeId = null;
         }
-        Member member = findMemberByMemberId(memberId);
+        Member member = memberRepository.findByMemberIdForUpdate(memberId);
         Member store = memberRepository.findByMemberId(storeId);
         Package newPackage = packageService.findPackageById(packageId);
-
-        double amount = paymentService.checkPaymentValidity(txnReference);
-        paymentService.sendMoneyToStoreOwner(store, amount);
 
         if (storeId != null && store == null) {
             throw new NoSuchResourceException(ErrorMessages.NO_SUCH_MEMBER + " (Store)");
@@ -683,6 +683,11 @@ public class MemberService {
 
         validateSponsorAndPlacer(member);
         validatePackage(newPackage);
+
+        if (quantity < 1) {
+            throw new BadRequestException("Package quantity must be greater than zero.");
+        }
+        tokenBalanceService.deduct(member.getMemberId(), roundToTwoDecimalPlaces(newPackage.getPrice() * quantity));
 
         UserRoleType roleType = determineUserRoleType();
 
@@ -696,6 +701,18 @@ public class MemberService {
 
         member.setLastActive(LocalDateTime.now());
         return order;
+    }
+
+    @Transactional
+    public Member buyPackageWithTokens(String memberId, int packageId, String storeId, int quantity) throws MessagingException {
+        Order order = buyPackageById(memberId, packageId, storeId, quantity, null);
+        return confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+    }
+
+    @Transactional
+    public Member activatePackageWithTokens(String memberId, int packageId, String storeId) throws MessagingException {
+        Order order = activatePackageByAdmin(memberId, packageId, storeId, null);
+        return confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
     }
 
     private Order buyPackage(Member member, Member store, Package newPackage, int quantity) throws MessagingException {
@@ -799,7 +816,7 @@ public class MemberService {
 
         Member buyer = order.getMember();
         Member store = order.getStore();
-        UserRoleType storeRoleType = determineUserRoleType(store);
+        UserRoleType storeRoleType = store == null ? UserRoleType.PREMIUM_STORE : determineUserRoleType(store);
         Member boughtFromStore = null;
 
         if (store == null) {
@@ -886,7 +903,7 @@ public class MemberService {
                     }
                 }
 
-                if (storeRoleType == UserRoleType.PREMIUM_STORE) {
+                if (storeRoleType == UserRoleType.PREMIUM_STORE && store != null) {
                     commissionService.sendPremiumStoreBonus(store, pv);
                 } else if (storeRoleType == UserRoleType.SERVICE_CENTER) {
                     commissionService.sendServiceCenterBonus(store, boughtFromStore, pv);
@@ -953,7 +970,7 @@ public class MemberService {
                         }
                     }
 
-                    commissionService.sendPremiumStoreBonus(store, pv);
+                    if (store != null) commissionService.sendPremiumStoreBonus(store, pv);
                 } else if (storeRoleType == UserRoleType.SERVICE_CENTER) {
                     for (OrderItem o : orderItems) {
                         ProductOrderItem orderItem = (ProductOrderItem) o;
@@ -1079,8 +1096,8 @@ public class MemberService {
     }
 
     public Order adminActivateUserPackage(String memberId, int packageId) throws MessagingException {
-        Member member = findMemberByMemberId(memberId);
-        packageService.findPackageById(packageId);
+        Member member = memberRepository.findByMemberIdForUpdate(memberId);
+        Package newPackage = packageService.findPackageById(packageId);
 
         String memberRole = member.getRoles().stream()
                 .map(Role::getName)
@@ -1090,6 +1107,14 @@ public class MemberService {
 
         Member premiumStore = findMemberByUsername("premium-store");
         Member serviceCenter = findMemberByUsername("cggl");
+
+        validateSponsorAndPlacer(member);
+        validatePackage(newPackage);
+        double packagePrice = roundToTwoDecimalPlaces(newPackage.getPrice());
+        double amountToPay = member.getCurrentPackage() == null
+                ? packagePrice
+                : packagePrice - roundToTwoDecimalPlaces(member.getCurrentPackage().getPrice());
+        tokenBalanceService.deduct(member.getMemberId(), amountToPay);
 
         if (memberRole.equals("ROLE_REGULAR_MEMBER")) {
             return activatePackageByAdmin(memberId, packageId, serviceCenter.getMemberId());
@@ -1103,6 +1128,12 @@ public class MemberService {
         else {
             throw new NoSuchResourceException("Invalid role to purchase package");
         }
+    }
+
+    @Transactional
+    public Member adminActivateUserPackageWithTokens(String memberId, int packageId) throws MessagingException {
+        Order order = adminActivateUserPackage(memberId, packageId);
+        return confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
     }
 
     public enum UserRoleType {
@@ -1237,6 +1268,35 @@ public class MemberService {
         } else {
             throw new InsufficientBalanceException(ErrorMessages.INSUFFICIENT_FUNDS);
         }
+    }
+
+    @Transactional
+    public Member convertAvailableBalanceToTokens(String username, double requestedAmount) {
+        if (!Double.isFinite(requestedAmount) || requestedAmount <= 0) {
+            throw new BadRequestException("Amount must be greater than zero.");
+        }
+        Member authenticatedMember = memberRepository.findByUsernameIgnoreCase(username);
+        if (authenticatedMember == null) throw new BadRequestException("Member not found.");
+        Member member = memberRepository.findByMemberIdForUpdate(authenticatedMember.getMemberId());
+        BigDecimal amount = BigDecimal.valueOf(requestedAmount).setScale(2, RoundingMode.HALF_UP);
+        if (amount.signum() <= 0) throw new BadRequestException("Amount must be at least 0.01.");
+        BigDecimal available = BigDecimal.valueOf(member.getAvailableBalance()).setScale(2, RoundingMode.HALF_UP);
+        if (available.compareTo(amount) < 0) throw new InsufficientBalanceException(ErrorMessages.INSUFFICIENT_FUNDS);
+
+        member.setAvailableBalance(available.subtract(amount).doubleValue());
+        member.setTokens(BigDecimal.valueOf(member.getTokens()).setScale(2, RoundingMode.HALF_UP).add(amount).doubleValue());
+        memberRepository.save(member);
+
+        Transaction transaction = new Transaction();
+        transaction.setMemberId(member.getMemberId());
+        transaction.setTransactionDate(LocalDateTime.now());
+        transaction.setAmount(amount.doubleValue());
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setType(TransactionType.CONVERT_TO_TOKENS);
+        transaction.setMessage("Converted available balance to tokens.");
+        transaction.setReferenceId(TransactionUtils.generateTransactionId());
+        transactionRepository.save(transaction);
+        return member;
     }
 
     @Async

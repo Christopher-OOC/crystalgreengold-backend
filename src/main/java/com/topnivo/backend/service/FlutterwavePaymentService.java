@@ -70,6 +70,8 @@ public class FlutterwavePaymentService {
     private volatile String cachedAccessToken;
     private volatile long tokenExpiryTime = 0;
 
+    public static final double ADMIN_FEE = 250.00;
+
     private synchronized String getAccessToken() {
         long now = System.currentTimeMillis();
         if (cachedAccessToken != null && now < tokenExpiryTime) {
@@ -289,6 +291,8 @@ public class FlutterwavePaymentService {
 
                                 if (transferStatus.equals("SUCCESSFUL")) {
                                     transferRecord.setStatus(TransferStatus.COMPLETED);
+
+                                    createTransactionForAdminFee(transferRecord);
                                 }
                                 else if (transferStatus.equals("PENDING") || transferStatus.equals("NEW") || transferStatus.equals("INITIATED")) {
                                     transferRecord.setStatus(TransferStatus.PENDING);
@@ -323,6 +327,24 @@ public class FlutterwavePaymentService {
         }
     }
 
+    @Async
+    private void createTransactionForAdminFee(TransferRecord transferRecord) {
+        Transaction transaction = new Transaction();
+
+        if (transferRecord.getAmount() > ADMIN_FEE) {
+            transaction.setAmount(ADMIN_FEE);
+        }
+
+        transaction.setMemberId(transferRecord.getMember().getMemberId());
+        transaction.setMessage(String.format("An admin fee of %f was deducted from your withdraw", ADMIN_FEE));
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setType(TransactionType.WITHDRAWAL);
+        transaction.setTransactionDate(LocalDateTime.now());
+        transaction.setReferenceId(transferRecord.getReference());
+
+        transactionRepository.save(transaction);
+    }
+
     private Map<String, Object> buildTransferPayload(TransferRecord transferRecord, String referenceId) {
 
         Member member = transferRecord.getMember();
@@ -338,7 +360,14 @@ public class FlutterwavePaymentService {
         paymentInstruction.put("destination_currency", "NGN");
 
         Map<String, Object> amount = new HashMap<>();
-        amount.put("value", transferRecord.getAmount());
+
+        if (transferRecord.getAmount() > ADMIN_FEE) {
+            amount.put("value", transferRecord.getAmount() - ADMIN_FEE);
+        }
+        else {
+            amount.put("value", transferRecord.getAmount());
+        }
+
         amount.put("applies_to", "destination_currency");
 
         paymentInstruction.put("amount", amount);
@@ -364,6 +393,8 @@ public class FlutterwavePaymentService {
         paymentInstruction.put("recipient", recipient);
 
         payload.put("payment_instruction", paymentInstruction);
+
+        log.info("The transfer payload: {}", payload);
 
         return payload;
     }
@@ -431,6 +462,8 @@ public class FlutterwavePaymentService {
 
                     if (transferStatus.equals("SUCCESSFUL")) {
                         transferRecord.setStatus(TransferStatus.COMPLETED);
+
+                        createTransactionForAdminFee(transferRecord);
                     }
                     else if (transferStatus.equals("PENDING") || transferStatus.equals("NEW") || transferStatus.equals("INITIATED")) {
                         transferRecord.setStatus(TransferStatus.PENDING);

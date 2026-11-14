@@ -85,6 +85,8 @@ public class Member {
     private double dailyBinaryEarning;
     @Column(columnDefinition = "DECIMAL(19,2)")
     private double cashback;
+    @Column(columnDefinition = "DECIMAL(19,2)")
+    private double tokens;
     private LocalDateTime lastActive;
     @Temporal(TemporalType.DATE)
     private Date lastEarned;

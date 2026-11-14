@@ -18,6 +18,9 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
 
 import java.io.IOException;
 import java.util.*;
@@ -32,6 +35,14 @@ public class MemberController {
     private final MemberMapper memberMapper;
     private final MemberRepository memberRepository;
     private final CommissionService commissionService;
+
+    @PreAuthorize("isAuthenticated()")
+    @PostMapping(value = "/convert-balance-to-tokens")
+    public ResponseEntity<?> convertBalanceToTokens(@RequestBody ConvertBalanceToTokensRequest request, Authentication authentication) {
+        Member member = memberService.convertAvailableBalanceToTokens(authentication.getName(), request.getAmount());
+        MemberResponse memberResponse = memberMapper.memberToResponse(member);
+        return ResponseEntity.ok(new ApiResponse<>(ResponseStatus.SUCCESS.name(), "Balance converted to tokens successfully.", memberResponse, null));
+    }
 
     @PostMapping
     public ResponseEntity<?> createCustomer(
@@ -173,14 +184,16 @@ public class MemberController {
         return ResponseEntity.ok(response);
     }
 
+    @PreAuthorize("isAuthenticated()")
     @PostMapping(value = "/{memberId}/activate-package")
     public ResponseEntity<?> activatePackageById(
             @PathVariable("memberId") String memberId,
-            @RequestBody ActivatePackageRequest request
+            @RequestBody ActivatePackageRequest request,
+            Authentication authentication
     ) throws MessagingException {
+        assertPurchaser(memberId, authentication);
 
-        Order order = memberService.activatePackageByAdmin(memberId, request.getPackageId(), request.getStoreId(), request.getTxnReference());
-        Member member = memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+        Member member = memberService.activatePackageWithTokens(memberId, request.getPackageId(), request.getStoreId());
         MemberResponse memberResponse = memberMapper.memberToResponse(member);
         ApiResponse<MemberResponse> response = new ApiResponse<>(
                 ResponseStatus.ACTIVATED.name(),
@@ -192,13 +205,15 @@ public class MemberController {
         return ResponseEntity.ok(response);
     }
 
+    @PreAuthorize("isAuthenticated()")
     @PostMapping(value = "/{memberId}/buy-package")
     public ResponseEntity<?> buyPackageById(
             @PathVariable("memberId") String memberId,
-            @RequestBody BuyPackageRequest request
+            @RequestBody BuyPackageRequest request,
+            Authentication authentication
     ) throws MessagingException {
-        Order order = memberService.buyPackageById(memberId, request.getPackageId(), request.getStoreId(), request.getQuantity(), request.getTxnReference());
-        Member member = memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+        assertPurchaser(memberId, authentication);
+        Member member = memberService.buyPackageWithTokens(memberId, request.getPackageId(), request.getStoreId(), request.getQuantity());
         MemberResponse memberResponse = memberMapper.memberToResponse(member);
         ApiResponse<MemberResponse> response = new ApiResponse<>(
                 ResponseStatus.SUCCESS.name(),
@@ -208,6 +223,13 @@ public class MemberController {
         );
 
         return ResponseEntity.ok(response);
+    }
+
+    private void assertPurchaser(String memberId, Authentication authentication) {
+        Member purchaser = memberService.findMemberByMemberId(memberId);
+        if (!purchaser.getUsername().equalsIgnoreCase(authentication.getName())) {
+            throw new AccessDeniedException("You can only spend tokens from your own account.");
+        }
     }
 
     @PostMapping(value = "/{memberId}/change-password")

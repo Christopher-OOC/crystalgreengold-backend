@@ -4,6 +4,9 @@ import com.topnivo.backend.exception.exception.*;
 import com.topnivo.backend.model.constant.*;
 import com.topnivo.backend.model.entity.*;
 import com.topnivo.backend.model.request.OrderRequest;
+import com.topnivo.backend.model.request.DirectProductPurchaseRequest;
+import com.topnivo.backend.model.entity.Cart;
+import com.topnivo.backend.repository.CartRepository;
 import com.topnivo.backend.repository.*;
 import com.topnivo.backend.util.OrderUtils;
 import com.topnivo.backend.util.TransactionUtils;
@@ -15,6 +18,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,11 +34,13 @@ import java.util.*;
 public class OrderService {
 
     private final OrderRepository orderRepository;
+    private final CartRepository cartRepository;
     private final MemberRepository memberRepository;
     private final ProductRepository productRepository;
     private final StoreProductRepository storeProductRepository;
     private final CartItemRepository cartItemRepository;
-    private final FlutterwavePaymentService paymentService;
+    private final TokenBalanceService tokenBalanceService;
+    private final MemberService memberService;
     private final CommissionService commissionService;
     private final EmailService emailService;
     private final TransactionRepository transactionRepository;
@@ -105,28 +113,62 @@ public class OrderService {
     }
 
     public Order makeOrder(String memberId, OrderRequest request) throws MessagingException {
-        return makeOrder(memberId, request, TransactionUtils.generateTransactionId(), false);
+        assertPurchaser(memberId);
+        Order order = makeOrder(memberId, request, TransactionUtils.generateTransactionId(), true);
+        memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+        return order;
+    }
+
+    public Order makeDirectProductOrder(String memberId, DirectProductPurchaseRequest request) throws MessagingException {
+        assertPurchaser(memberId);
+        if (request.getQuantity() < 1) throw new BadRequestException("Product quantity must be greater than zero.");
+        Member member = memberRepository.findByMemberIdForUpdate(memberId);
+        if (member == null) throw new NoSuchResourceException(ErrorMessages.NO_SUCH_MEMBER);
+        Product product = productRepository.findById(request.getProductId())
+                .orElseThrow(() -> new NoSuchResourceException(ErrorMessages.NO_SUCH_PRODUCT));
+        Member store = request.getStoreId() == null || request.getStoreId().isBlank()
+                ? null : memberRepository.findByMemberId(request.getStoreId());
+        if (request.getStoreId() != null && !request.getStoreId().isBlank() && store == null)
+            throw new NoSuchResourceException("Store not found");
+
+        Cart cart = member.getCart();
+        if (cart == null) {
+            cart = Cart.builder().member(member).cartItems(new ArrayList<>()).build();
+            cart = cartRepository.save(cart);
+            member.setCart(cart);
+            memberRepository.save(member);
+        }
+        List<CartItem> previousItems = new ArrayList<>(cartItemRepository.findByCartId(cart.getId()));
+        cartItemRepository.deleteAllByCartId(cart.getId());
+        cart.setCartItems(new ArrayList<>());
+
+        CartItem directItem = CartItem.builder().cart(cart).product(product).store(store).quantity(request.getQuantity()).build();
+        cartItemRepository.saveAndFlush(directItem);
+        cart.setCartItems(new ArrayList<>(List.of(directItem)));
+        cartRepository.save(cart);
+
+        OrderRequest orderRequest = OrderRequest.builder().memberType(request.getMemberType())
+                .address(request.getAddress()).phoneNumber(request.getPhoneNumber()).build();
+        Order order = makeOrder(memberId, orderRequest, TransactionUtils.generateTransactionId(), true);
+        memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+
+        if (!previousItems.isEmpty()) {
+            Cart checkoutCart = cart;
+            List<CartItem> restoredItems = previousItems.stream().map(item -> CartItem.builder().cart(checkoutCart)
+                    .product(item.getProduct()).store(item.getStore()).quantity(item.getQuantity()).build()).toList();
+            cart.setCartItems(new ArrayList<>(restoredItems));
+            cartRepository.save(cart);
+            cartItemRepository.saveAll(restoredItems);
+        }
+        return order;
     }
 
     public Order makePaidOrder(String memberId, OrderRequest request, String paymentReference, double amountPaid) throws MessagingException {
-        List<Transaction> existingTransactions = transactionRepository.findByReferenceId(paymentReference);
-        if (!existingTransactions.isEmpty()) {
-            return existingTransactions.stream()
-                    .map(Transaction::getOrderId)
-                    .filter(Objects::nonNull)
-                    .map(orderRepository::findByOrderId)
-                    .filter(Objects::nonNull)
-                    .filter(order -> order.getMember() != null && memberId.equals(order.getMember().getMemberId()))
-                    .findFirst()
-                    .orElseThrow(() -> new InvalidPaymentException(ErrorMessages.INVALID_PAYMENT));
-        }
-
-        double totalAmount = calculateCartTotalAmount(memberId);
-        if (!Double.isNaN(amountPaid) && Math.abs(totalAmount - amountPaid) > 0.01) {
-            throw new InvalidPaymentException(ErrorMessages.PAYMENT_NOT_UP_TO_ACTUAL);
-        }
-
-        return makeOrder(memberId, request, paymentReference, true);
+        // Legacy payment verification routes now use the same token checkout as the dashboard.
+        assertPurchaser(memberId);
+        Order order = makeOrder(memberId, request, TransactionUtils.generateTransactionId(), true);
+        memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+        return order;
     }
 
     public double calculateCartTotalAmount(String memberId) {
@@ -155,18 +197,16 @@ public class OrderService {
     }
 
     private Order makeOrder(String memberId, OrderRequest request, String transactionReference, boolean paymentVerified) throws MessagingException {
-        Member member = memberRepository.findByMemberId(memberId);
+        Member member = memberRepository.findByMemberIdForUpdate(memberId);
         if (Objects.isNull(member)) {
             throw new NoSuchResourceException(ErrorMessages.NO_SUCH_MEMBER);
         }
         if (Objects.isNull(member.getCurrentPackage())) {
             throw new BadRequestException(ErrorMessages.NOT_ON_PACKAGE);
         }
+        request.setMemberType(resolveMemberType(member));
         List<CartItem> cartItems = cartItemRepository.findByCartId(member.getCart().getId());
         cartItems.sort(Comparator.comparing(a -> a.getProduct().getId()));
-
-        double amount = paymentService.checkPaymentValidity(transactionReference);
-        paymentService.sendMoneyToStoreOwner(cartItems.get(0).getStore(), amount);
 
         if (cartItems.isEmpty()) {
             throw new BadRequestException(ErrorMessages.NO_PRODUCT_ORDER);
@@ -185,6 +225,8 @@ public class OrderService {
                     return price * cartItem.getQuantity();
                 })
                 .mapToDouble(d -> d).sum();
+        totalPrice = Math.round(totalPrice * 100.0) / 100.0;
+        tokenBalanceService.deduct(memberId, totalPrice);
 
         double totalBoughtPv = cartItems
                 .stream()
@@ -212,12 +254,6 @@ public class OrderService {
         Order newOrder = orderRepository.save(order);
 
         boolean hasDiscounted = cartItems.stream().anyMatch(item -> item.getProduct().isDiscounted());
-
-        if (hasDiscounted) {
-            if (totalPrice > member.getAvailableBalance()) {
-                throw new InsufficientBalanceException(ErrorMessages.INSUFFICIENT_FUNDS);
-            }
-        }
 
         if ((request.getMemberType().equals(MemberType.REGULAR_MEMBER) ||
                 request.getMemberType().equals(MemberType.SERVICE_CENTER)) && !hasDiscounted) {
@@ -266,7 +302,6 @@ public class OrderService {
             productRepository.saveAll(productsFromCompany);
 
             if (hasDiscounted) {
-                member.setAvailableBalance(member.getAvailableBalance() - totalPrice);
                 member.setCashback(member.getCashback() + (originalPrice - totalPrice));
             }
         }
@@ -305,6 +340,27 @@ public class OrderService {
         return newOrder;
     }
 
+    private void assertPurchaser(String memberId) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated())
+            throw new AccessDeniedException("Sign in to make a purchase.");
+        Member purchaser = memberRepository.findByMemberId(memberId);
+        if (purchaser == null) throw new NoSuchResourceException(ErrorMessages.NO_SUCH_MEMBER);
+        boolean isAdmin = authentication.getAuthorities().stream().anyMatch(authority ->
+                List.of("ADMIN", "ROLE_ADMIN", "SUPER_ADMIN", "ROLE_SUPER_ADMIN").contains(authority.getAuthority()));
+        if (!isAdmin && !purchaser.getUsername().equalsIgnoreCase(authentication.getName()))
+            throw new AccessDeniedException("You can only spend tokens from your own account.");
+    }
+
+    private MemberType resolveMemberType(Member member) {
+        List<String> roleNames = member.getRoles().stream().map(Role::getName).toList();
+        if (roleNames.contains("ROLE_SUPER_ADMIN")) return MemberType.SUPER_ADMIN;
+        if (roleNames.contains("ROLE_ADMIN")) return MemberType.ADMIN;
+        if (roleNames.contains("ROLE_PREMIUM_STORE")) return MemberType.PREMIUM_STORE;
+        if (roleNames.contains("ROLE_SERVICE_CENTER")) return MemberType.SERVICE_CENTER;
+        return MemberType.REGULAR_MEMBER;
+    }
+
     private static ProductOrderItem createProductOrderItem(Product product, String id, String sellerId, CartItem cartItem) {
         ProductOrderItem productItem = new ProductOrderItem();
         productItem.setOriginalId(id);
@@ -313,7 +369,7 @@ public class OrderService {
         productItem.setName(product.getName());
         productItem.setDescription(product.getDescription());
         productItem.setImage(product.getImage());
-        productItem.setCategoryName(product.getCategory().getName());
+        productItem.setCategoryName(product.getCategory() == null ? "Uncategorized" : product.getCategory().getName());
         productItem.setPrice(product.getPrice());
         productItem.setQuantity(cartItem.getQuantity());
         productItem.setSellerId(sellerId);

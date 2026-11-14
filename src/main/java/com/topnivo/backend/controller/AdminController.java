@@ -146,8 +146,7 @@ public class AdminController {
             @PathVariable("memberId") String memberId,
             @PathVariable("packageId") int packageId
     ) throws MessagingException {
-        Order order = memberService.adminActivateUserPackage(memberId, packageId);
-        Member member = memberService.confirmOrderById(memberId, order.getOrderId(), "CONFIRMED");
+        Member member = memberService.adminActivateUserPackageWithTokens(memberId, packageId);
         MemberResponse memberResponse = memberMapper.memberToResponse(member);
         ApiResponse<MemberResponse> response = new ApiResponse<>(
                 ResponseStatus.ACTIVATED.name(),
