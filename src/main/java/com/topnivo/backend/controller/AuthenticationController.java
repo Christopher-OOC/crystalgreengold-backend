@@ -30,8 +30,4 @@ public class AuthenticationController {
     public ResponseEntity<AuthenticationResponse> refresh(@Valid @RequestBody RefreshRequest request) {
         return ResponseEntity.ok(this.authenticationService.refreshToken(request));
     }
-
-
-
-
 }

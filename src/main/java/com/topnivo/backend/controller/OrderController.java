@@ -63,7 +63,6 @@ public class OrderController {
             @RequestBody OrderRequest request,
             Authentication authentication
     ) throws MessagingException {
-        assertPurchaser(memberId, authentication);
         Order order = orderService.makeOrder(memberId, request);
         OrderResponse orderResponse = modelMapper.map(order, OrderResponse.class);
 
@@ -77,15 +76,6 @@ public class OrderController {
         return ResponseEntity.ok(response);
     }
 
-    private void assertPurchaser(String memberId, Authentication authentication) {
-        Member purchaser = memberService.findMemberByMemberId(memberId);
-        boolean isAdmin = authentication.getAuthorities().stream().anyMatch(authority ->
-                List.of("ADMIN", "ROLE_ADMIN", "SUPER_ADMIN", "ROLE_SUPER_ADMIN").contains(authority.getAuthority()));
-        if (!isAdmin && !purchaser.getUsername().equalsIgnoreCase(authentication.getName())) {
-            throw new AccessDeniedException("You can only purchase for your own account.");
-        }
-    }
-
     @PreAuthorize("isAuthenticated()")
     @PostMapping(value = "/buy-now/{memberId}")
     public ResponseEntity<?> buyNow(
@@ -93,7 +83,6 @@ public class OrderController {
             @RequestBody DirectProductPurchaseRequest request,
             Authentication authentication
     ) throws MessagingException {
-        assertPurchaser(memberId, authentication);
         Order order = orderService.makeDirectProductOrder(memberId, request);
         OrderResponse orderResponse = modelMapper.map(order, OrderResponse.class);
         return ResponseEntity.ok(new ApiResponse<>(ResponseStatus.CREATED.name(), "Order purchased with tokens successfully", orderResponse, null));

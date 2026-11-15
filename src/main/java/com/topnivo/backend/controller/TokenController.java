@@ -30,7 +30,6 @@ public class TokenController {
     }
 
     @PostMapping("/load")
-    @PreAuthorize("hasAnyAuthority('ADMIN','ROLE_ADMIN','SUPER_ADMIN','ROLE_SUPER_ADMIN','PREMIUM_STORE','ROLE_PREMIUM_STORE','SERVICE_CENTER','ROLE_SERVICE_CENTER','REGULAR_MEMBER','ROLE_REGULAR_MEMBER')")
     public ResponseEntity<?> load(@RequestBody TokenLoadRequest request, Authentication authentication) {
         TokenVoucher voucher = tokenService.load(authentication.getName(), request.getCode());
         return ResponseEntity.ok(new ApiResponse<>(ResponseStatus.SUCCESS.name(), "Token loaded successfully", data(voucher), null));

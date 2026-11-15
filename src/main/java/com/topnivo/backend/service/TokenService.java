@@ -1,5 +1,6 @@
 package com.topnivo.backend.service;
 
+import com.topnivo.backend.exception.exception.NoSuchResourceException;
 import com.topnivo.backend.model.entity.Member;
 import com.topnivo.backend.model.entity.TokenVoucher;
 import com.topnivo.backend.repository.MemberRepository;
@@ -39,15 +40,14 @@ public class TokenService {
 
     @Transactional
     public TokenVoucher generate(String username, int packageId, int quantity, String recipientUsername) throws MessagingException {
-        if (quantity < 1 || quantity > 10000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity must be between 1 and 10000");
         Member generator = memberRepository.findByUsernameIgnoreCase(username);
-        if (generator == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Member not found");
+        if (generator == null) throw new NoSuchResourceException("Member not found");
         var tokenPackage = packageRepository.findById(packageId);
-        if (tokenPackage == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Package not found");
-        if (recipientUsername == null || recipientUsername.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Recipient username is required");
+        if (tokenPackage == null) throw new NoSuchResourceException("Package not found");
+        if (recipientUsername == null || recipientUsername.isBlank()) throw new NoSuchResourceException("Recipient username is required");
         Member recipient = memberRepository.findByUsernameIgnoreCase(recipientUsername.trim());
-        if (recipient == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Recipient member not found");
-        if (recipient.getEmail() == null || recipient.getEmail().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Recipient has no email address");
+        if (recipient == null) throw new NoSuchResourceException("Recipient member not found");
+        if (recipient.getEmail() == null || recipient.getEmail().isBlank()) throw new NoSuchResourceException("Recipient has no email address");
         String code;
         do { code = generateCode(); } while (voucherRepository.existsByCode(code));
         TokenVoucher voucher = voucherRepository.save(TokenVoucher.builder().code(code).tokenPackage(tokenPackage).quantity(quantity)
@@ -58,15 +58,15 @@ public class TokenService {
 
     @Transactional
     public TokenVoucher load(String username, String rawCode) {
-        if (rawCode == null || rawCode.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Token code is required");
+        if (rawCode == null || rawCode.isBlank()) throw new NoSuchResourceException("Token code is required");
         Member authenticatedMember = memberRepository.findByUsernameIgnoreCase(username);
-        if (authenticatedMember == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Member not found");
+        if (authenticatedMember == null) throw new NoSuchResourceException("Member not found");
         TokenVoucher voucher = voucherRepository.findByCodeForUpdate(rawCode.trim().toUpperCase(Locale.ROOT))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Token code is invalid"));
+                .orElseThrow(() -> new NoSuchResourceException("Token code is invalid"));
         Member member = memberRepository.findByMemberIdForUpdate(authenticatedMember.getMemberId());
         if (voucher.getIssuedTo() == null || voucher.getIssuedTo().getId() != member.getId())
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This token was issued to another member");
-        if (voucher.getLoadedAt() != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "Token has already been loaded");
+            throw new NoSuchResourceException("This token was issued to another member");
+        if (voucher.getLoadedAt() != null) throw new NoSuchResourceException("Token has already been loaded");
         member.setTokens(member.getTokens() + voucher.getValue());
         voucher.setLoadedBy(member);
         voucher.setLoadedAt(LocalDateTime.now());

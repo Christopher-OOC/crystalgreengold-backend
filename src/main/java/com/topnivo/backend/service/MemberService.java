@@ -394,10 +394,7 @@ public class MemberService {
         validateSponsorAndPlacer(member);
         validatePackage(newPackage);
 
-        double packagePrice = roundToTwoDecimalPlaces(newPackage.getPrice());
-        double amountToPay = member.getCurrentPackage() == null
-                ? packagePrice
-                : packagePrice - roundToTwoDecimalPlaces(member.getCurrentPackage().getPrice());
+        double amountToPay = calculatePackageActivationCost(member, newPackage);
         tokenBalanceService.deduct(member.getMemberId(), amountToPay);
 
         UserRoleType roleType = determineUserRoleType();
@@ -660,6 +657,19 @@ public class MemberService {
         }
 
         return order;
+    }
+
+    private double calculatePackageActivationCost(Member member, Package targetPackage) {
+        double targetPrice = roundToTwoDecimalPlaces(targetPackage.getPrice());
+        if (member.getCurrentPackage() == null) return targetPrice;
+
+        double currentPrice = roundToTwoDecimalPlaces(member.getCurrentPackage().getPrice());
+        if (targetPrice <= currentPrice) {
+            throw new PackageDowngradeException(targetPrice == currentPrice
+                    ? ErrorMessages.ALREADY_ON_PACKAGE
+                    : ErrorMessages.PACKAGE_DOWNGRADE);
+        }
+        return roundToTwoDecimalPlaces(targetPrice - currentPrice);
     }
 
     @Transactional
@@ -1110,10 +1120,7 @@ public class MemberService {
 
         validateSponsorAndPlacer(member);
         validatePackage(newPackage);
-        double packagePrice = roundToTwoDecimalPlaces(newPackage.getPrice());
-        double amountToPay = member.getCurrentPackage() == null
-                ? packagePrice
-                : packagePrice - roundToTwoDecimalPlaces(member.getCurrentPackage().getPrice());
+        double amountToPay = calculatePackageActivationCost(member, newPackage);
         tokenBalanceService.deduct(member.getMemberId(), amountToPay);
 
         if (memberRole.equals("ROLE_REGULAR_MEMBER")) {
