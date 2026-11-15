@@ -118,6 +118,11 @@ public class CartService {
                 throw new BadRequestException(ErrorMessages.BUY_ONLY_FROM_PREMIUM_STORE);
             }
         }
+        else if (userRoleType == UserRoleType.PREMIUM_STORE) {
+            if (store != null) {
+                throw new BadRequestException(ErrorMessages.BUY_ONLY_FROM_COMPANY);
+            }
+        }
     }
 
     private boolean storeHasRole(Member store, String roleName) {
@@ -283,8 +288,22 @@ public class CartService {
     public Cart deleteCartItemFromCart(String memberId, int cartItemId) {
         Cart cart = findCartByMemberId(memberId);
         CartItem cartItem = cartItemService.findById(cartItemId);
+        if (cart == null || cartItem == null || cartItem.getCart() == null
+                || !Objects.equals(cartItem.getCart().getId(), cart.getId())) {
+            throw new NoSuchResourceException(ErrorMessages.INVALID_CART_ITEM);
+        }
         cart.getCartItems().remove(cartItem);
         cartItemRepository.delete(cartItem);
+        return cartRepository.save(cart);
+    }
+
+    public Cart clearCart(String memberId) {
+        Cart cart = findCartByMemberId(memberId);
+        if (cart == null) {
+            throw new NoSuchResourceException(ErrorMessages.NO_SUCH_CART);
+        }
+        cartItemRepository.deleteAllByCartId(cart.getId());
+        cart.getCartItems().clear();
         return cartRepository.save(cart);
     }
 }

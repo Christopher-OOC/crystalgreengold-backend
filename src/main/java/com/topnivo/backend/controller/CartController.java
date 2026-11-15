@@ -75,9 +75,9 @@ public class CartController {
         return ResponseEntity.ok(response);
     }
 
-    @DeleteMapping(value = "/{memberId}")
+    @DeleteMapping(value = "/{memberId}/items/{cartItemId}")
     public ResponseEntity<?> deleteCartItem(
-            @RequestParam("cartItemId") int cartItemId,
+            @PathVariable("cartItemId") int cartItemId,
             @PathVariable("memberId") String memberId
     ) {
         Cart cart = cartService.deleteCartItemFromCart(memberId, cartItemId);
@@ -89,6 +89,19 @@ public class CartController {
                 null
         );
 
+        return ResponseEntity.ok(response);
+    }
+
+    @DeleteMapping(value = "/{memberId}")
+    public ResponseEntity<?> clearCart(@PathVariable("memberId") String memberId) {
+        Cart cart = cartService.clearCart(memberId);
+        CartResponse cartResponse = cartMapper.cartToCartResponse(cart);
+        ApiResponse<CartResponse> response = new ApiResponse<>(
+                ResponseStatus.DELETED.name(),
+                "Cart cleared successfully!",
+                cartResponse,
+                null
+        );
         return ResponseEntity.ok(response);
     }
 }
