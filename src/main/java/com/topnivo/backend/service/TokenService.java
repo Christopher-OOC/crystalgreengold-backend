@@ -1,7 +1,10 @@
 package com.topnivo.backend.service;
 
+import com.topnivo.backend.exception.exception.BadRequestException;
+import com.topnivo.backend.exception.exception.ErrorMessages;
 import com.topnivo.backend.exception.exception.NoSuchResourceException;
 import com.topnivo.backend.model.entity.Member;
+import com.topnivo.backend.model.entity.Role;
 import com.topnivo.backend.model.entity.TokenVoucher;
 import com.topnivo.backend.repository.MemberRepository;
 import com.topnivo.backend.repository.PackageRepository;
@@ -9,6 +12,8 @@ import com.topnivo.backend.repository.TokenVoucherRepository;
 import jakarta.mail.MessagingException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -48,12 +53,76 @@ public class TokenService {
         Member recipient = memberRepository.findByUsernameIgnoreCase(recipientUsername.trim());
         if (recipient == null) throw new NoSuchResourceException("Recipient member not found");
         if (recipient.getEmail() == null || recipient.getEmail().isBlank()) throw new NoSuchResourceException("Recipient has no email address");
+
+        validateTokenPurchasePermissions(generator, recipient);
+
         String code;
         do { code = generateCode(); } while (voucherRepository.existsByCode(code));
         TokenVoucher voucher = voucherRepository.save(TokenVoucher.builder().code(code).tokenPackage(tokenPackage).quantity(quantity)
                 .value(tokenPackage.getPrice() * quantity).generatedBy(generator).issuedTo(recipient).generatedAt(LocalDateTime.now()).build());
         emailService.sendTokenCode(recipient, voucher);
         return voucher;
+    }
+
+    private void validateTokenPurchasePermissions(Member generator, Member recipient) {
+
+        UserRoleType generatorRole = determineUserRoleType(generator);
+        UserRoleType recipientRole = determineUserRoleType(recipient);
+
+        boolean isAllowed = switch (generatorRole) {
+            case SERVICE_CENTER ->
+                    recipientRole == UserRoleType.REGULAR_MEMBER;
+
+            case PREMIUM_STORE ->
+                    recipientRole == UserRoleType.SERVICE_CENTER;
+
+            case ADMIN ->
+                    recipientRole == UserRoleType.PREMIUM_STORE;
+
+            default -> false;
+        };
+
+        if (!isAllowed) {
+            throw new BadRequestException(
+                    String.format(
+                            "Token generation is not permitted from %s to %s",
+                            generatorRole,
+                            recipientRole
+                    )
+            );
+        }
+    }
+
+    private UserRoleType determineUserRoleType(Member member) {
+        var authorities = member.getRoles();
+
+        String role = authorities.stream()
+                .map(Role::getName)
+                .filter(r -> !r.equals("ROLE_REGULAR_MEMBER"))
+                .findFirst()
+                .orElse("ROLE_REGULAR_MEMBER");
+
+        return UserRoleType.fromString(role);
+    }
+
+    public enum UserRoleType {
+        REGULAR_MEMBER,
+        SERVICE_CENTER,
+        PREMIUM_STORE,
+        ADMIN,
+        SUPER_ADMIN,
+        UNKNOWN;
+
+        public static UserRoleType fromString(String role) {
+            return switch (role) {
+                case "ROLE_REGULAR_MEMBER" -> REGULAR_MEMBER;
+                case "ROLE_SERVICE_CENTER" -> SERVICE_CENTER;
+                case "ROLE_PREMIUM_STORE" -> PREMIUM_STORE;
+                case "ROLE_ADMIN" -> ADMIN;
+                case "ROLE_SUPER_ADMIN" -> SUPER_ADMIN;
+                default -> UNKNOWN;
+            };
+        }
     }
 
     @Transactional
