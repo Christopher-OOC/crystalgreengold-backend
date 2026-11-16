@@ -56,10 +56,16 @@ public class TokenService {
 
         validateTokenPurchasePermissions(generator, recipient);
 
+        double tokenValue = tokenPackage.getPrice() * quantity;
+
+        if (tokenValue > generator.getTokens()) {
+            throw new BadRequestException("You do not have that amount of token");
+        }
+
         String code;
         do { code = generateCode(); } while (voucherRepository.existsByCode(code));
         TokenVoucher voucher = voucherRepository.save(TokenVoucher.builder().code(code).tokenPackage(tokenPackage).quantity(quantity)
-                .value(tokenPackage.getPrice() * quantity).generatedBy(generator).issuedTo(recipient).generatedAt(LocalDateTime.now()).build());
+                .value(tokenValue).generatedBy(generator).issuedTo(recipient).generatedAt(LocalDateTime.now()).build());
         emailService.sendTokenCode(recipient, voucher);
         return voucher;
     }
