@@ -136,10 +136,15 @@ public class TokenService {
         if (voucher.getIssuedTo() == null || voucher.getIssuedTo().getId() != member.getId())
             throw new NoSuchResourceException("This token was issued to another member");
         if (voucher.getLoadedAt() != null) throw new NoSuchResourceException("Token has already been loaded");
+
+        Member generator = voucher.getGeneratedBy();
+        generator.setTokens(generator.getTokens() - voucher.getValue());
+
         member.setTokens(member.getTokens() + voucher.getValue());
         voucher.setLoadedBy(member);
         voucher.setLoadedAt(LocalDateTime.now());
         memberRepository.save(member);
+        memberRepository.save(generator);
         return voucherRepository.save(voucher);
     }
 
