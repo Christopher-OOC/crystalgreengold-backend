@@ -6,7 +6,6 @@ import com.topnivo.backend.exception.exception.UnknownException;
 import com.topnivo.backend.model.constant.EmailTemplates;
 import com.topnivo.backend.model.entity.Member;
 import com.topnivo.backend.model.entity.Order;
-import com.topnivo.backend.model.entity.TokenVoucher;
 import com.topnivo.backend.model.response.OrderItemEmailResponse;
 import com.topnivo.backend.repository.OrderRepository;
 import jakarta.mail.MessagingException;
@@ -36,23 +35,6 @@ public class EmailService {
     private final JavaMailSender mailSender;
     private final SpringTemplateEngine templateEngine;
     private final OrderRepository orderRepository;
-
-    @Async
-    public void sendTokenCode(Member recipient, TokenVoucher voucher) throws MessagingException {
-        MimeMessage message = mailSender.createMimeMessage();
-        MimeMessageHelper helper = new MimeMessageHelper(message, StandardCharsets.UTF_8.name());
-        helper.setFrom(fromEmail);
-        helper.setTo(recipient.getEmail());
-        helper.setSubject("Your Crystal Green Gold token");
-        helper.setText("Hello " + recipient.getFirstName() + ",\n\n" +
-                "A token has been generated for you. Enter the code below in your account to load it.\n\n" +
-                "Token code: " + voucher.getCode() + "\n" +
-                "Package: " + voucher.getTokenPackage().getName() + "\n" +
-                "Quantity: " + voucher.getQuantity() + "\n" +
-                "Token value: " + voucher.getValue() + "\n\n" +
-                "This code can be loaded once by your account.", false);
-        mailSender.send(message);
-    }
 
     @Async
     public void sendAccountCreationEmail(

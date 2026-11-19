@@ -1,73 +1,106 @@
 package com.topnivo.backend.service;
 
 import com.topnivo.backend.exception.exception.BadRequestException;
-import com.topnivo.backend.exception.exception.ErrorMessages;
 import com.topnivo.backend.exception.exception.NoSuchResourceException;
+import com.topnivo.backend.model.constant.TransactionStatus;
+import com.topnivo.backend.model.constant.TransactionType;
 import com.topnivo.backend.model.entity.Member;
 import com.topnivo.backend.model.entity.Role;
-import com.topnivo.backend.model.entity.TokenVoucher;
+import com.topnivo.backend.model.entity.TokenTransfer;
+import com.topnivo.backend.model.entity.Transaction;
 import com.topnivo.backend.repository.MemberRepository;
-import com.topnivo.backend.repository.PackageRepository;
-import com.topnivo.backend.repository.TokenVoucherRepository;
-import jakarta.mail.MessagingException;
+import com.topnivo.backend.repository.TransactionRepository;
+import com.topnivo.backend.repository.TokenTransferRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
-import java.security.SecureRandom;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
-import java.util.Locale;
 import java.util.List;
 
 @Service
 @RequiredArgsConstructor
 public class TokenService {
-    private static final String ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    private static final SecureRandom RANDOM = new SecureRandom();
-    private final TokenVoucherRepository voucherRepository;
     private final MemberRepository memberRepository;
-    private final PackageRepository packageRepository;
-    private final EmailService emailService;
+    private final TokenTransferRepository tokenTransferRepository;
+    private final TransactionRepository transactionRepository;
 
     @Transactional(readOnly = true)
-    public List<TokenVoucher> issuedBy(String username) {
-        return voucherRepository.findByGeneratedBy_UsernameIgnoreCaseOrderByGeneratedAtDesc(username);
+    public List<TokenTransfer> issuedBy(String username) {
+        return tokenTransferRepository.findBySender_UsernameIgnoreCaseOrderByTransferredAtDesc(username);
     }
 
     @Transactional(readOnly = true)
-    public List<TokenVoucher> sentTo(String username) {
-        return voucherRepository.findByIssuedTo_UsernameIgnoreCaseOrderByGeneratedAtDesc(username);
+    public List<TokenTransfer> sentTo(String username) {
+        return tokenTransferRepository.findByRecipient_UsernameIgnoreCaseOrderByTransferredAtDesc(username);
     }
 
     @Transactional
-    public TokenVoucher generate(String username, int packageId, int quantity, String recipientUsername) throws MessagingException {
-        Member generator = memberRepository.findByUsernameIgnoreCase(username);
-        if (generator == null) throw new NoSuchResourceException("Member not found");
-        var tokenPackage = packageRepository.findById(packageId);
-        if (tokenPackage == null) throw new NoSuchResourceException("Package not found");
+    public TokenTransfer transfer(String username, double requestedAmount, String recipientUsername) {
+        if (!Double.isFinite(requestedAmount) || requestedAmount <= 0) {
+            throw new BadRequestException("Token amount must be greater than zero");
+        }
         if (recipientUsername == null || recipientUsername.isBlank()) throw new NoSuchResourceException("Recipient username is required");
-        Member recipient = memberRepository.findByUsernameIgnoreCase(recipientUsername.trim());
+        Member generatorAccount = memberRepository.findByUsernameIgnoreCase(username);
+        if (generatorAccount == null) throw new NoSuchResourceException("Member not found");
+        Member recipientAccount = memberRepository.findByUsernameIgnoreCase(recipientUsername.trim());
+        Member recipient = recipientAccount;
         if (recipient == null) throw new NoSuchResourceException("Recipient member not found");
-        if (recipient.getEmail() == null || recipient.getEmail().isBlank()) throw new NoSuchResourceException("Recipient has no email address");
+
+        // Lock both balances in a stable order so simultaneous transfers cannot overspend either wallet.
+        Member generator;
+        if (generatorAccount.getMemberId().compareTo(recipientAccount.getMemberId()) <= 0) {
+            generator = memberRepository.findByMemberIdForUpdate(generatorAccount.getMemberId());
+            recipient = memberRepository.findByMemberIdForUpdate(recipientAccount.getMemberId());
+        } else {
+            recipient = memberRepository.findByMemberIdForUpdate(recipientAccount.getMemberId());
+            generator = memberRepository.findByMemberIdForUpdate(generatorAccount.getMemberId());
+        }
+        if (generator == null || recipient == null) throw new NoSuchResourceException("Member not found");
+        BigDecimal amount = BigDecimal.valueOf(requestedAmount).setScale(2, RoundingMode.HALF_UP);
+        if (amount.signum() <= 0) throw new BadRequestException("Token amount must be greater than zero");
 
         validateTokenPurchasePermissions(generator, recipient);
-
-        double tokenValue = tokenPackage.getPrice() * quantity;
-
-        if (tokenValue > generator.getTokens()) {
+        BigDecimal senderBalance = BigDecimal.valueOf(generator.getTokens()).setScale(2, RoundingMode.HALF_UP);
+        if (amount.compareTo(senderBalance) > 0) {
             throw new BadRequestException("You do not have that amount of token");
         }
 
-        String code;
-        do { code = generateCode(); } while (voucherRepository.existsByCode(code));
-        TokenVoucher voucher = voucherRepository.save(TokenVoucher.builder().code(code).tokenPackage(tokenPackage).quantity(quantity)
-                .value(tokenValue).generatedBy(generator).issuedTo(recipient).generatedAt(LocalDateTime.now()).build());
-        emailService.sendTokenCode(recipient, voucher);
-        return voucher;
+        generator.setTokens(senderBalance.subtract(amount).doubleValue());
+        recipient.setTokens(BigDecimal.valueOf(recipient.getTokens()).setScale(2, RoundingMode.HALF_UP).add(amount).doubleValue());
+        memberRepository.save(generator);
+        memberRepository.save(recipient);
+
+        LocalDateTime transferredAt = LocalDateTime.now();
+        TokenTransfer transfer = tokenTransferRepository.save(TokenTransfer.builder()
+                .amount(amount.doubleValue())
+                .sender(generator)
+                .recipient(recipient)
+                .transferredAt(transferredAt)
+                .build());
+        String referenceId = "TOKEN_TRANSFER:" + transfer.getId();
+        transactionRepository.saveAll(List.of(
+                tokenTransaction(generator, amount.doubleValue(),
+                        "Sent " + amount.toPlainString() + " tokens to " + recipient.getUsername(), referenceId, transferredAt),
+                tokenTransaction(recipient, amount.doubleValue(),
+                        "Received " + amount.toPlainString() + " tokens from " + generator.getUsername(), referenceId, transferredAt)
+        ));
+        return transfer;
+    }
+
+    private Transaction tokenTransaction(Member member, double amount, String message, String referenceId, LocalDateTime time) {
+        return Transaction.builder()
+                .memberId(member.getMemberId())
+                .referenceId(referenceId)
+                .orderId("")
+                .amount(amount)
+                .message(message)
+                .type(TransactionType.INTERNAL_TRANSFER)
+                .status(TransactionStatus.COMPLETED)
+                .transactionDate(time)
+                .build();
     }
 
     private void validateTokenPurchasePermissions(Member generator, Member recipient) {
@@ -129,34 +162,5 @@ public class TokenService {
                 default -> UNKNOWN;
             };
         }
-    }
-
-    @Transactional
-    public TokenVoucher load(String username, String rawCode) {
-        if (rawCode == null || rawCode.isBlank()) throw new NoSuchResourceException("Token code is required");
-        Member authenticatedMember = memberRepository.findByUsernameIgnoreCase(username);
-        if (authenticatedMember == null) throw new NoSuchResourceException("Member not found");
-        TokenVoucher voucher = voucherRepository.findByCodeForUpdate(rawCode.trim().toUpperCase(Locale.ROOT))
-                .orElseThrow(() -> new NoSuchResourceException("Token code is invalid"));
-        Member member = memberRepository.findByMemberIdForUpdate(authenticatedMember.getMemberId());
-        if (voucher.getIssuedTo() == null || voucher.getIssuedTo().getId() != member.getId())
-            throw new NoSuchResourceException("This token was issued to another member");
-        if (voucher.getLoadedAt() != null) throw new NoSuchResourceException("Token has already been loaded");
-
-        Member generator = voucher.getGeneratedBy();
-        generator.setTokens(generator.getTokens() - voucher.getValue());
-
-        member.setTokens(member.getTokens() + voucher.getValue());
-        voucher.setLoadedBy(member);
-        voucher.setLoadedAt(LocalDateTime.now());
-        memberRepository.save(member);
-        memberRepository.save(generator);
-        return voucherRepository.save(voucher);
-    }
-
-    private String generateCode() {
-        StringBuilder code = new StringBuilder(10);
-        for (int i = 0; i < 10; i++) code.append(ALPHABET.charAt(RANDOM.nextInt(ALPHABET.length())));
-        return code.toString();
     }
 }
